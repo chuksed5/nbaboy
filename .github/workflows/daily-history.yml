@@ -1,0 +1,21 @@
+name: Daily history
+
+on:
+  schedule:
+    - cron: "0 8 * * *"   # 08:00 UTC = 09:00 West African Time
+  workflow_dispatch:
+
+jobs:
+  history:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: python jobs/daily_history.py
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          
