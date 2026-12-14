@@ -115,7 +115,9 @@ def pretty_name(raw):
 
 
 def pretty_reason(text):
-    return re.sub(r"(?<=[a-z])(?=[A-Z])", " ", text or "").strip()
+    text = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", text or "")
+    text = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", " ", text)
+    return text.strip()
 
 
 def is_reason_start(line):
@@ -161,7 +163,14 @@ def parse_report(lines):
             team = pretty_team(found_team)
 
         if line.replace(" ", "").upper().startswith("NOTYETSUBMITTED"):
-            not_submitted.append(team)
+            not_submitted.append(
+                {
+                    "team": team,
+                    "game_date": game_date,
+                    "game_time": game_time,
+                    "matchup": matchup,
+                }
+            )
             last_row = None
             continue
 
@@ -212,7 +221,8 @@ def dry_run():
     rows, not_submitted, unparsed = parse_report(lines)
     print(f"Text lines: {len(lines)} | player rows parsed: {len(rows)}")
     print("Status counts:", dict(Counter(r["status"] for r in rows)))
-    print(f"Teams NOT YET SUBMITTED ({len(not_submitted)}):", ", ".join(map(str, not_submitted)))
+    names = ", ".join(str(n["team"]) for n in not_submitted)
+    print(f"Teams NOT YET SUBMITTED ({len(not_submitted)}): {names}")
 
     print("\n--- Rows for Bulls, Heat, Hawks, Suns ---")
     for r in rows:
