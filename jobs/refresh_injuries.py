@@ -13,15 +13,19 @@ from datetime import datetime, timedelta, timezone
 import requests
 
 from daily_history import (
+    ET,
     SB_HEADERS,
     SB_URL,
     SITE,
     espn_get,
     finish_run,
+    game_status,
     now_iso,
     parse_utc,
     sb_upsert,
 )
+
+WEEKDAY_PATTERN = r"\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b"
 
 # Checked in this order; the first match wins.
 RULES = [
@@ -63,7 +67,35 @@ def player_id_from(athlete):
     return int(athlete["id"]) if str(athlete.get("id", "")).isdigit() else None
 
 
-def build_rows(data, run_ts):
+def next_game_days():
+    """Team name -> weekday (US Eastern) of its next unfinished game."""
+    today = datetime.now(ET).date()
+    best = {}
+    for day in (today, today + timedelta(days=1)):
+        data = espn_get(f"{SITE}/scoreboard?dates={day:%Y%m%d}")
+        for ev in data.get("events", []):
+            if game_status(ev) == "final":
+                continue
+            start = parse_utc(ev["date"])
+            for c in ev["competitions"][0]["competitors"]:
+                name = c["team"]["displayName"]
+                if name not in best or start < best[name][0]:
+                    best[name] = (start, start.astimezone(ET).strftime("%A"))
+    return {name: value[1] for name, value in best.items()}
+
+
+def applies_to_game(comment, next_day):
+    """True/False if the comment names a weekday; None if it names none."""
+    if not next_day:
+        return None
+    days = set(re.findall(WEEKDAY_PATTERN, (comment or "").lower()))
+    if not days:
+        return None
+    return next_day.lower() in days
+
+
+def build_rows(data, run_ts, next_days=None):
+    next_days = next_days or {}
     rows = {}
     for team in data.get("injuries", []):
         team_name = team.get("displayName")
@@ -73,6 +105,7 @@ def build_rows(data, run_ts):
             details = inj.get("details") or {}
             key = str(inj.get("id") or f"{team_name}-{name}")
             reported = inj.get("date")
+            next_day = next_days.get(team_name)
             rows[key] = {
                 "espn_injury_id": key,
                 "player_id": player_id_from(athlete),
@@ -85,6 +118,8 @@ def build_rows(data, run_ts):
                 "detail": (inj.get("longComment") or "")[:600],
                 "availability": classify(inj.get("shortComment"), inj.get("status")),
                 "reported_at": parse_utc(reported).isoformat() if reported else None,
+                "next_game_day": next_day,
+                "applies_to_next_game": applies_to_game(inj.get("shortComment"), next_day),
                 "source": "espn",
                 "fetched_at": run_ts,
             }
@@ -104,7 +139,13 @@ def start_run():
 
 def run():
     data = espn_get(f"{SITE}/injuries")
-    rows = build_rows(data, now_iso())
+    try:
+        next_days = next_game_days()
+        day_note = ""
+    except Exception as e:
+        next_days = {}
+        day_note = f" Next-game check unavailable ({type(e).__name__})."
+    rows = build_rows(data, now_iso(), next_days)
     if len(rows) < 20:
         raise RuntimeError(f"Injury feed looks empty or changed: {len(rows)} rows")
     newest = max(r["reported_at"] for r in rows.values() if r["reported_at"])
@@ -112,7 +153,11 @@ def run():
         raise RuntimeError(f"Injury feed looks stale, newest update: {newest}")
     sb_upsert("injuries", list(rows.values()), "espn_injury_id")
     counts = dict(Counter(r["availability"] for r in rows.values()))
-    return f"{len(rows)} injuries saved. {counts}. Newest update: {newest}"
+    other_day = sum(1 for r in rows.values() if r["applies_to_next_game"] is False)
+    return (
+        f"{len(rows)} injuries saved. {counts}. Newest update: {newest}. "
+        f"{other_day} notes are about a different game day.{day_note}"
+    )
 
 
 def main():
