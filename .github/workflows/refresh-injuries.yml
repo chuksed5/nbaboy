@@ -1,0 +1,20 @@
+name: Refresh injuries
+
+on:
+  schedule:
+    - cron: "30 22 * * *"   # 22:30 UTC = 23:30 WAT = 5:30 PM US Eastern in winter
+  workflow_dispatch:
+
+jobs:
+  injuries:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: python jobs/refresh_injuries.py
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
