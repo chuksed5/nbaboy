@@ -1,6 +1,6 @@
 """
-Test 2: find NBA data sources that a cloud server can reach.
-Prints OK or FAIL for each source, with the time it took.
+Test 3: can ESPN's public JSON replace stats.nba.com from a cloud server?
+Prints a player's last 10 games, plus injuries, dated scoreboard and roster.
 """
 import time
 
@@ -12,14 +12,10 @@ HEADERS = {
         "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
     ),
     "Accept": "application/json, text/plain, */*",
-    "Referer": "https://www.nba.com/",
-    "Origin": "https://www.nba.com",
 }
-TRAE_NBA_ID = 1629027
 TRAE_ESPN_ID = 4277905
-SEASON = "2026-27"
-# Game number 100 of the 2026-27 season; it should be a finished game.
-PAST_GAME_ID = "0022600100"
+SITE = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba"
+WEB = "https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba"
 
 results = {}
 
@@ -35,60 +31,60 @@ def check(name, fn):
         results[name] = False
 
 
-def get_json(url, timeout=20):
-    r = requests.get(url, headers=HEADERS, timeout=timeout)
+def get_json(url):
+    r = requests.get(url, headers=HEADERS, timeout=20)
     r.raise_for_status()
     return r.json()
 
 
-def schedule_with_headers():
-    data = get_json(
-        "https://cdn.nba.com/static/json/staticData/scheduleLeagueV2.json"
-    )
-    return f"{len(data['leagueSchedule']['gameDates'])} game dates"
+def gamelog_last_10():
+    data = get_json(f"{WEB}/athletes/{TRAE_ESPN_ID}/gamelog")
+    labels = data["labels"]
+    meta = data.get("events", {})
+    rows = []
+    for season_type in data.get("seasonTypes", []):
+        for category in season_type.get("categories", []):
+            for ev in category.get("events", []):
+                stats = dict(zip(labels, ev["stats"]))
+                info = meta.get(str(ev["eventId"]), {})
+                rows.append(
+                    (
+                        str(info.get("gameDate", "?"))[:10],
+                        info.get("opponent", {}).get("abbreviation", "?"),
+                        stats.get("MIN"),
+                        stats.get("PTS"),
+                    )
+                )
+    rows.sort(reverse=True)
+    print("   Date        Opp  MIN  PTS")
+    for date, opp, mins, pts in rows[:10]:
+        print(f"   {date}  {opp:<4} {mins:<4} {pts}")
+    return f"{len(rows)} games parsed, labels: {', '.join(labels[:8])}"
 
 
-def past_boxscore():
-    data = get_json(
-        f"https://cdn.nba.com/static/json/liveData/boxscore/boxscore_{PAST_GAME_ID}.json"
-    )
-    game = data["game"]
-    home = game["homeTeam"]
-    players = len(home.get("players", []))
-    return f"{home['teamName']} box score, {players} players, status: {game['gameStatusText']}"
+def injuries():
+    data = get_json(f"{SITE}/injuries")
+    teams = data.get("injuries", [])
+    total = sum(len(t.get("injuries", [])) for t in teams)
+    return f"{len(teams)} teams, {total} injury entries"
 
 
-def espn_scoreboard():
-    data = get_json(
-        "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard"
-    )
-    return f"{len(data.get('events', []))} events"
+def scoreboard_for_date():
+    data = get_json(f"{SITE}/scoreboard?dates=20261213")
+    return f"{len(data.get('events', []))} games on 2026-12-13"
 
 
-def espn_gamelog():
-    data = get_json(
-        "https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/"
-        f"athletes/{TRAE_ESPN_ID}/gamelog"
-    )
-    return f"keys: {', '.join(list(data.keys())[:6])}"
+def team_roster():
+    data = get_json(f"{SITE}/teams/1/roster")
+    return f"{len(data.get('athletes', []))} players listed"
 
 
-def stats_gamelog_with_headers():
-    from nba_api.stats.endpoints import playergamelog
-
-    log = playergamelog.PlayerGameLog(
-        player_id=TRAE_NBA_ID, season=SEASON, headers=HEADERS, timeout=15
-    )
-    return f"{len(log.get_data_frames()[0])} games found"
-
-
-check("Schedule JSON with headers (cdn.nba.com)", schedule_with_headers)
-check("Past game box score (cdn.nba.com live data)", past_boxscore)
-check("ESPN scoreboard", espn_scoreboard)
-check("ESPN player game log", espn_gamelog)
-check("stats.nba.com game log with headers", stats_gamelog_with_headers)
+check("ESPN player game log, last 10", gamelog_last_10)
+check("ESPN injuries", injuries)
+check("ESPN scoreboard by date", scoreboard_for_date)
+check("ESPN team roster", team_roster)
 
 print("\nSUMMARY")
 for name, ok in results.items():
     print(("PASS  " if ok else "BLOCKED  ") + name)
-    
+        
