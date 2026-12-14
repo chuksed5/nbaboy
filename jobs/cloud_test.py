@@ -1,82 +1,88 @@
 """
-Injury test: what does ESPN's injury feed actually look like?
-Prints its structure, a few raw rows, status counts, and the injuries for the
-teams playing in tonight's US games.
+Official NBA injury report test.
+Finds the newest report PDF, reads it, and prints how it is laid out
+so the real parser can be written from what it actually looks like.
 """
-import json
-from collections import Counter
-from datetime import datetime
+import io
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+import pdfplumber
 import requests
 
+ET = ZoneInfo("America/New_York")
+BASE = "https://ak-static.cms.nba.com/referee/injury/Injury-Report_{d}_{t}.pdf"
 HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
         "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
-    ),
-    "Accept": "application/json, text/plain, */*",
+    )
 }
-SITE = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba"
-ET = ZoneInfo("America/New_York")
+HOURS_BACK = 30
+WATCH = ["Powell", "Miller", "Larsson", "Dort", "Haliburton", "Doncic", "Irving"]
 
 
-def get_json(url):
-    r = requests.get(url, headers=HEADERS, timeout=20)
-    r.raise_for_status()
-    return r.json()
+def slots():
+    """15-minute slots in US Eastern time, newest first."""
+    now = datetime.now(ET)
+    t = now.replace(minute=(now.minute // 15) * 15, second=0, microsecond=0)
+    end = t - timedelta(hours=HOURS_BACK)
+    while t >= end:
+        yield t
+        t -= timedelta(minutes=15)
 
 
-def tonight_team_names():
-    day = datetime.now(ET).date()
-    data = get_json(f"{SITE}/scoreboard?dates={day:%Y%m%d}")
-    names = set()
-    for ev in data.get("events", []):
-        for c in ev["competitions"][0]["competitors"]:
-            names.add(c["team"]["displayName"])
-    return day, names
+def url_for(t):
+    return BASE.format(d=t.strftime("%Y-%m-%d"), t=t.strftime("%I_%M%p"))
+
+
+def find_latest():
+    tried = 0
+    for t in slots():
+        tried += 1
+        r = requests.get(url_for(t), headers=HEADERS, timeout=15)
+        if r.status_code == 200 and r.content[:4] == b"%PDF":
+            return t, url_for(t), r.content, tried
+    return None, None, None, tried
 
 
 def main():
-    data = get_json(f"{SITE}/injuries")
-    teams = data.get("injuries", [])
-    print("Top-level keys:", list(data.keys()))
-    print("Teams:", len(teams))
-    print("Team entry keys:", list(teams[0].keys()))
-    first = teams[0]["injuries"][0]
-    print("Injury entry keys:", list(first.keys()))
-    print("Raw sample:", json.dumps(first)[:700])
+    t, url, content, tried = find_latest()
+    print(f"Slots tried: {tried}")
+    if not content:
+        print(f"No report found in the last {HOURS_BACK} hours.")
+        return
+    age = datetime.now(ET) - t
+    print(f"Newest report: {t:%Y-%m-%d %I:%M %p} ET ({age.total_seconds() / 3600:.1f} h old)")
+    print(url)
+    print(f"Size: {len(content)} bytes")
 
-    rows = []
-    for t in teams:
-        team = t.get("displayName", "?")
-        for inj in t.get("injuries", []):
-            athlete = inj.get("athlete") or {}
-            details = inj.get("details") or {}
-            rows.append(
-                {
-                    "team": team,
-                    "player": athlete.get("displayName", "?"),
-                    "status": inj.get("status", "?"),
-                    "type": details.get("type", ""),
-                    "return": details.get("returnDate", ""),
-                    "note": (inj.get("shortComment") or "")[:80],
-                    "date": str(inj.get("date", ""))[:16],
-                }
-            )
+    with pdfplumber.open(io.BytesIO(content)) as pdf:
+        print(f"Pages: {len(pdf.pages)}")
+        text = pdf.pages[0].extract_text() or ""
+        lines = text.splitlines()
+        print("\n--- First 30 text lines of page 1 ---")
+        for line in lines[:30]:
+            print(line[:110])
 
-    print("\nStatus counts:", dict(Counter(r["status"] for r in rows)))
+        tables = pdf.pages[0].extract_tables()
+        print(f"\nTables found on page 1: {len(tables)}")
+        if tables:
+            print("First rows of the first table:")
+            for row in tables[0][:6]:
+                print(row)
 
-    day, names = tonight_team_names()
-    print(f"\nTonight's US slate ({day}): {len(names)} teams")
-    tonight = [r for r in rows if r["team"] in names]
-    print(f"Injury entries for those teams: {len(tonight)}\n")
-    for r in tonight[:40]:
-        print(f"{r['team'][:14]} | {r['player']} | {r['status']} | {r['type']} | {r['date']}")
-        if r["note"]:
-            print(f"    {r['note']}")
+        print("\n--- Lines mentioning players we are watching ---")
+        found = 0
+        for page in pdf.pages:
+            for line in (page.extract_text() or "").splitlines():
+                if any(name in line for name in WATCH):
+                    print(line[:110])
+                    found += 1
+        if not found:
+            print("(none of the watched names appear)")
 
 
 if __name__ == "__main__":
     main()
-    
+            
