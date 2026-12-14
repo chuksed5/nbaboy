@@ -1,17 +1,25 @@
 """
-Step 1 test: can a cloud server reach the NBA data sources?
+Test 2: find NBA data sources that a cloud server can reach.
 Prints OK or FAIL for each source, with the time it took.
 """
 import time
 
 import requests
 
-TRAE_YOUNG_ID = 1629027
+HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+    ),
+    "Accept": "application/json, text/plain, */*",
+    "Referer": "https://www.nba.com/",
+    "Origin": "https://www.nba.com",
+}
+TRAE_NBA_ID = 1629027
+TRAE_ESPN_ID = 4277905
 SEASON = "2026-27"
-INJURY_PDF = (
-    "https://ak-static.cms.nba.com/referee/injury/"
-    "Injury-Report_2026-12-11_08_00PM.pdf"
-)
+# Game number 100 of the 2026-27 season; it should be a finished game.
+PAST_GAME_ID = "0022600100"
 
 results = {}
 
@@ -27,42 +35,60 @@ def check(name, fn):
         results[name] = False
 
 
-def live_scoreboard():
-    from nba_api.live.nba.endpoints import scoreboard
-
-    data = scoreboard.ScoreBoard(timeout=20).get_dict()
-    return f"{len(data['scoreboard']['games'])} games on the board"
-
-
-def schedule_json():
-    url = "https://cdn.nba.com/static/json/staticData/scheduleLeagueV2.json"
-    r = requests.get(url, timeout=20)
+def get_json(url, timeout=20):
+    r = requests.get(url, headers=HEADERS, timeout=timeout)
     r.raise_for_status()
-    dates = r.json()["leagueSchedule"]["gameDates"]
-    return f"{len(dates)} game dates in the schedule"
+    return r.json()
 
 
-def player_game_log():
+def schedule_with_headers():
+    data = get_json(
+        "https://cdn.nba.com/static/json/staticData/scheduleLeagueV2.json"
+    )
+    return f"{len(data['leagueSchedule']['gameDates'])} game dates"
+
+
+def past_boxscore():
+    data = get_json(
+        f"https://cdn.nba.com/static/json/liveData/boxscore/boxscore_{PAST_GAME_ID}.json"
+    )
+    game = data["game"]
+    home = game["homeTeam"]
+    players = len(home.get("players", []))
+    return f"{home['teamName']} box score, {players} players, status: {game['gameStatusText']}"
+
+
+def espn_scoreboard():
+    data = get_json(
+        "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard"
+    )
+    return f"{len(data.get('events', []))} events"
+
+
+def espn_gamelog():
+    data = get_json(
+        "https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/"
+        f"athletes/{TRAE_ESPN_ID}/gamelog"
+    )
+    return f"keys: {', '.join(list(data.keys())[:6])}"
+
+
+def stats_gamelog_with_headers():
     from nba_api.stats.endpoints import playergamelog
 
     log = playergamelog.PlayerGameLog(
-        player_id=TRAE_YOUNG_ID, season=SEASON, timeout=20
+        player_id=TRAE_NBA_ID, season=SEASON, headers=HEADERS, timeout=15
     )
-    rows = log.get_data_frames()[0]
-    return f"{len(rows)} games found for the test player"
+    return f"{len(log.get_data_frames()[0])} games found"
 
 
-def injury_report_pdf():
-    r = requests.get(INJURY_PDF, timeout=20)
-    r.raise_for_status()
-    return f"PDF downloaded, {len(r.content)} bytes"
-
-
-check("Live scoreboard (nba_api.live)", live_scoreboard)
-check("Schedule JSON (cdn.nba.com)", schedule_json)
-check("Player game log (stats.nba.com)", player_game_log)
-check("Official injury report PDF", injury_report_pdf)
+check("Schedule JSON with headers (cdn.nba.com)", schedule_with_headers)
+check("Past game box score (cdn.nba.com live data)", past_boxscore)
+check("ESPN scoreboard", espn_scoreboard)
+check("ESPN player game log", espn_gamelog)
+check("stats.nba.com game log with headers", stats_gamelog_with_headers)
 
 print("\nSUMMARY")
 for name, ok in results.items():
     print(("PASS  " if ok else "BLOCKED  ") + name)
+    
