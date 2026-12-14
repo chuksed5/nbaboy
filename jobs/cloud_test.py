@@ -1,8 +1,12 @@
 """
-Test 3: can ESPN's public JSON replace stats.nba.com from a cloud server?
-Prints a player's last 10 games, plus injuries, dated scoreboard and roster.
+Injury test: what does ESPN's injury feed actually look like?
+Prints its structure, a few raw rows, status counts, and the injuries for the
+teams playing in tonight's US games.
 """
-import time
+import json
+from collections import Counter
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import requests
 
@@ -13,22 +17,8 @@ HEADERS = {
     ),
     "Accept": "application/json, text/plain, */*",
 }
-TRAE_ESPN_ID = 4277905
 SITE = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba"
-WEB = "https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba"
-
-results = {}
-
-
-def check(name, fn):
-    start = time.time()
-    try:
-        detail = fn()
-        print(f"[OK]   {name} ({time.time() - start:.1f}s): {detail}")
-        results[name] = True
-    except Exception as e:
-        print(f"[FAIL] {name} ({time.time() - start:.1f}s): {type(e).__name__}: {str(e)[:200]}")
-        results[name] = False
+ET = ZoneInfo("America/New_York")
 
 
 def get_json(url):
@@ -37,54 +27,56 @@ def get_json(url):
     return r.json()
 
 
-def gamelog_last_10():
-    data = get_json(f"{WEB}/athletes/{TRAE_ESPN_ID}/gamelog")
-    labels = data["labels"]
-    meta = data.get("events", {})
-    rows = []
-    for season_type in data.get("seasonTypes", []):
-        for category in season_type.get("categories", []):
-            for ev in category.get("events", []):
-                stats = dict(zip(labels, ev["stats"]))
-                info = meta.get(str(ev["eventId"]), {})
-                rows.append(
-                    (
-                        str(info.get("gameDate", "?"))[:10],
-                        info.get("opponent", {}).get("abbreviation", "?"),
-                        stats.get("MIN"),
-                        stats.get("PTS"),
-                    )
-                )
-    rows.sort(reverse=True)
-    print("   Date        Opp  MIN  PTS")
-    for date, opp, mins, pts in rows[:10]:
-        print(f"   {date}  {opp:<4} {mins:<4} {pts}")
-    return f"{len(rows)} games parsed, labels: {', '.join(labels[:8])}"
+def tonight_team_names():
+    day = datetime.now(ET).date()
+    data = get_json(f"{SITE}/scoreboard?dates={day:%Y%m%d}")
+    names = set()
+    for ev in data.get("events", []):
+        for c in ev["competitions"][0]["competitors"]:
+            names.add(c["team"]["displayName"])
+    return day, names
 
 
-def injuries():
+def main():
     data = get_json(f"{SITE}/injuries")
     teams = data.get("injuries", [])
-    total = sum(len(t.get("injuries", [])) for t in teams)
-    return f"{len(teams)} teams, {total} injury entries"
+    print("Top-level keys:", list(data.keys()))
+    print("Teams:", len(teams))
+    print("Team entry keys:", list(teams[0].keys()))
+    first = teams[0]["injuries"][0]
+    print("Injury entry keys:", list(first.keys()))
+    print("Raw sample:", json.dumps(first)[:700])
+
+    rows = []
+    for t in teams:
+        team = t.get("displayName", "?")
+        for inj in t.get("injuries", []):
+            athlete = inj.get("athlete") or {}
+            details = inj.get("details") or {}
+            rows.append(
+                {
+                    "team": team,
+                    "player": athlete.get("displayName", "?"),
+                    "status": inj.get("status", "?"),
+                    "type": details.get("type", ""),
+                    "return": details.get("returnDate", ""),
+                    "note": (inj.get("shortComment") or "")[:80],
+                    "date": str(inj.get("date", ""))[:16],
+                }
+            )
+
+    print("\nStatus counts:", dict(Counter(r["status"] for r in rows)))
+
+    day, names = tonight_team_names()
+    print(f"\nTonight's US slate ({day}): {len(names)} teams")
+    tonight = [r for r in rows if r["team"] in names]
+    print(f"Injury entries for those teams: {len(tonight)}\n")
+    for r in tonight[:40]:
+        print(f"{r['team'][:14]} | {r['player']} | {r['status']} | {r['type']} | {r['date']}")
+        if r["note"]:
+            print(f"    {r['note']}")
 
 
-def scoreboard_for_date():
-    data = get_json(f"{SITE}/scoreboard?dates=20261213")
-    return f"{len(data.get('events', []))} games on 2026-12-13"
-
-
-def team_roster():
-    data = get_json(f"{SITE}/teams/1/roster")
-    return f"{len(data.get('athletes', []))} players listed"
-
-
-check("ESPN player game log, last 10", gamelog_last_10)
-check("ESPN injuries", injuries)
-check("ESPN scoreboard by date", scoreboard_for_date)
-check("ESPN team roster", team_roster)
-
-print("\nSUMMARY")
-for name, ok in results.items():
-    print(("PASS  " if ok else "BLOCKED  ") + name)
-        
+if __name__ == "__main__":
+    main()
+    
